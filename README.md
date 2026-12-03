@@ -15,9 +15,9 @@ and a local OS-backed guard, prevent a delayed contender from acquiring a lock t
 another client already holds. Local locking also retains a `{file}.lock.guard` file
 for synchronization; keep that file in place while clients are running.
 
-`filelock` is pinned to 3.20.3 to preserve the Unix guard inode across operations.
-Do not override this dependency: mixing guard lifecycles can allow overlapping
-locks even when every client runs mx8fs 2.x.
+Local locking requires a filesystem that supports native file locks. mx8fs uses
+`filelock`'s `preserve_lock_file` option so successive acquisitions lock the same
+guard file, including when clients use different supported dependency versions.
 
 **1.x and 2.x clients must not acquire locks for the same resource concurrently.**
 The new protocol does not inspect legacy candidate files, so clients using different
