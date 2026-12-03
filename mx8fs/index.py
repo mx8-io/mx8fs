@@ -524,7 +524,7 @@ class IndexManager[ModelT]:
     def namespace_ready(self) -> bool:
         """Return whether this source namespace has been fully reconciled."""
         with self.engine.connect() as connection:
-            definition = connection.execute(
+            definition: int = connection.execute(
                 select(self.definitions.c.generation).where(self.definitions.c.physical_table == self.index.table_name)
             ).scalar_one()
             namespace_generation = connection.execute(
@@ -539,7 +539,7 @@ class IndexManager[ModelT]:
     def mark_namespace_ready(self) -> None:
         """Mark this namespace reconciled for the current table generation."""
         with self.engine.begin() as connection:
-            generation = connection.execute(
+            generation: int = connection.execute(
                 select(self.definitions.c.generation).where(self.definitions.c.physical_table == self.index.table_name)
             ).scalar_one()
             connection.execute(

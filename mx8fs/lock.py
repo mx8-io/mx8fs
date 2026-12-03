@@ -204,7 +204,7 @@ class _LocalLock(BaseLock):
     def __init__(self, file: str):
         super().__init__(file)
         # Keep the guard separate: replacing the claim record must not replace the guarded inode.
-        self._guard = LocalFileLock(f"{self._lock_file}.guard")
+        self._guard = LocalFileLock(f"{self._lock_file}.guard", preserve_lock_file=True)
 
     def _try_acquire(self, claim_id: str, maximum_age: timedelta) -> _LockClaim | None:
         try:
