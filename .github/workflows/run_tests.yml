@@ -18,8 +18,33 @@ jobs:
       contents: read
 
     steps:
+      - name: Check published Poetry requirements
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          for ref in "$BASE_SHA" "$HEAD_SHA"; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/pyproject.toml?ref=$ref" \
+              -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/$ref.toml"
+          done
+          python3 - <<'PYTHON'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          def requirements(ref):
+              path = Path(os.environ["RUNNER_TEMP"]) / (os.environ[ref] + ".toml")
+              poetry = tomllib.loads(path.read_text())["tool"]["poetry"]
+              return poetry["dependencies"], poetry.get("extras", {})
+
+          if requirements("BASE_SHA") != requirements("HEAD_SHA"):
+              raise SystemExit("Change published requirements in a separate reviewed PR.")
+          PYTHON
+
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
 
       - name: Setup Environment
         uses: ./.github/actions/setup-env
@@ -28,3 +53,14 @@ jobs:
 
       - name: Run tests
         run: poetry run pytest tests
+
+  auto-approve-and-merge:
+    needs: build-and-deploy
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Auto-approve and merge"
+        uses: ahmadnassri/action-dependabot-auto-merge@v2
+        with:
+          target: minor
+          github-token: ${{ secrets.GITHUB_TOKEN }}
