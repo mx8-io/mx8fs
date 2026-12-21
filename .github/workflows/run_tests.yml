@@ -158,10 +158,5 @@ jobs:
           gh pr checks "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --required --watch --fail-fast
           pr="repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"
           gh api "$pr/reviews" -f event=APPROVE -f commit_id="$HEAD_SHA" --silent
-          merged=$(gh api --method PUT "$pr/merge" -f merge_method=merge -f sha="$HEAD_SHA" \
-            --jq 'select(.merged) | .sha')
-          test -n "$merged"
-
-          # Pushes made with GITHUB_TOKEN do not trigger the normal release workflow.
-          gh api "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=dependabot-merged \
-            -f "client_payload[sha]=$merged"
+          gh api --method PUT "$pr/merge" -f merge_method=merge -f sha="$HEAD_SHA" \
+            --jq '.merged' | grep -qx true
