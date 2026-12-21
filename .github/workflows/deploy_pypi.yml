@@ -32,9 +32,7 @@ jobs:
 
           def public_metadata(text):
               poetry = tomllib.loads(text)["tool"]["poetry"]
-              return {key: poetry.get(key) for key in (
-                  "name", "version", "dependencies", "extras", "scripts", "packages", "include", "exclude", "plugins"
-              )}
+              return {key: value for key, value in poetry.items() if key not in {"group", "dev-dependencies"}}
 
           before = os.environ["BEFORE"]
           publish = before == "0" * 40
