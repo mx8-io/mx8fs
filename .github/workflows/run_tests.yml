@@ -60,6 +60,8 @@ jobs:
     needs: build-and-deploy
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    outputs:
+      lockfile-only: ${{ steps.review.outputs.lockfile-only }}
     timeout-minutes: 30
     concurrency:
       group: copilot-review-pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
@@ -67,7 +69,8 @@ jobs:
     permissions:
       pull-requests: write
     steps:
-      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+      - id: review
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
             const pr = context.payload.pull_request;
@@ -80,6 +83,7 @@ jobs:
               if (current.head.sha !== pr.head.sha) return core.setFailed('PR head changed.');
               if (current.changed_files === 1 && files.length === 1 &&
                   files[0].filename === 'poetry.lock' && files[0].status === 'modified') {
+                core.setOutput('lockfile-only', 'true');
                 return core.info('Dependabot modified only poetry.lock at ' + pr.head.sha);
               }
             }
@@ -114,15 +118,50 @@ jobs:
             }
 
   auto-approve-and-merge:
+    # fetch-metadata verifies the first commit. Never approve additional commits.
     needs: [build-and-deploy, copilot-review]
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.commits == 1 &&
+      needs.copilot-review.outputs.lockfile-only == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: dependabot-main-merge
+      queue: max
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
+      actions: read
+      checks: read
+      statuses: read
     steps:
-      - name: "Auto-approve and merge"
-        uses: ahmadnassri/action-dependabot-auto-merge@45fc124d949b19b6b8bf6645b6c9d55f4f9ac61a # v2
-        with:
-          target: minor
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Read verified Dependabot updates
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - name: Merge minor and patch updates after required checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          UPDATES: ${{ steps.metadata.outputs.updated-dependencies-json }}
+        run: |
+          if ! jq -e 'type == "array" and length > 0 and all(.[];
+            .updateType == "version-update:semver-minor" or
+            .updateType == "version-update:semver-patch")' <<< "$UPDATES" >/dev/null; then
+            echo "Manual review required for major or unclassified updates." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          gh pr checks "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --required --watch --fail-fast
+          pr="repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"
+          gh api "$pr/reviews" -f event=APPROVE -f commit_id="$HEAD_SHA" --silent
+          merged=$(gh api --method PUT "$pr/merge" -f merge_method=merge -f sha="$HEAD_SHA" \
+            --jq 'select(.merged) | .sha')
+          test -n "$merged"
+
+          # Pushes made with GITHUB_TOKEN do not trigger the normal release workflow.
+          gh api "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=dependabot-merged \
+            -f "client_payload[sha]=$merged"

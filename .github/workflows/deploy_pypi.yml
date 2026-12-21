@@ -1,6 +1,8 @@
 name: Deploy to PyPi
 
 on:
+  repository_dispatch:
+    types: [dependabot-merged]
   push:
     branches:
       - main
@@ -10,6 +12,9 @@ env:
 
 jobs:
   build-and-deploy:
+    if: >-
+      github.event_name == 'push' ||
+      (github.actor == 'github-actions[bot]' && github.event.client_payload.sha == github.sha)
     runs-on: ubuntu-latest
 
     permissions:
