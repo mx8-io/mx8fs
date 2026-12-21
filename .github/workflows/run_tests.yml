@@ -2,6 +2,7 @@ name: Run Tests
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
 env:
@@ -54,8 +55,55 @@ jobs:
       - name: Run tests
         run: poetry run pytest tests
 
-  auto-approve-and-merge:
+  copilot-review:
+    name: ${{ github.event.pull_request.draft && 'Copilot review (inactive)' || 'Copilot review' }}
     needs: build-and-deploy
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: copilot-review-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const params = { ...context.repo, pull_number: pr.number };
+            const { pulls } = github.rest;
+            // Fork and Dependabot workflows have read-only tokens.
+            let request = pr.head.repo.id === pr.base.repo.id && pr.user.login !== 'dependabot[bot]';
+            for (;;) {
+              const { data: current } = await pulls.get(params);
+              if (current.head.sha !== pr.head.sha) return core.setFailed('PR head changed.');
+              const reviews = await github.paginate(pulls.listReviews, { ...params, per_page: 100 });
+              const review = reviews.findLast(r => r.commit_id === pr.head.sha && r.submitted_at &&
+                r.user?.login === 'copilot-pull-request-reviewer[bot]');
+              if (review) {
+                const overview = /^(?:<!-- ccr-overview-v2 -->|## Pull request overview\b)/i;
+                if (review.state === 'APPROVED' ||
+                    (review.state === 'COMMENTED' && overview.test((review.body || "").trimStart()))) {
+                  return core.info(review.html_url);
+                }
+                return core.setFailed('Copilot did not complete a successful review of this head.');
+              }
+              if (request) {
+                try {
+                  await github.request('POST /repos/{owner}/{repo}/pulls/{pull_number}/copilot-code-review', {
+                    ...params, headers: { 'X-GitHub-Api-Version': '2026-03-10' }
+                  });
+                } catch (error) {
+                  if (error.status !== 409 || error.response?.data?.failure_reason !== 'REQUEST_CONFLICT') throw error;
+                }
+                request = false;
+              }
+              await new Promise(resolve => setTimeout(resolve, 30000));
+            }
+
+  auto-approve-and-merge:
+    needs: [build-and-deploy, copilot-review]
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
