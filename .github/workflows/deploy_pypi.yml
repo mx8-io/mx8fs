@@ -1,8 +1,6 @@
 name: Deploy to PyPi
 
 on:
-  repository_dispatch:
-    types: [dependabot-merged]
   push:
     branches:
       - main
@@ -11,10 +9,50 @@ env:
   CURRENT_BRANCH: ${{  github.base_ref || github.ref_name }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          def public_metadata(text):
+              poetry = tomllib.loads(text)["tool"]["poetry"]
+              return {key: poetry.get(key) for key in (
+                  "name", "version", "dependencies", "extras", "scripts", "packages", "include", "exclude", "plugins"
+              )}
+
+          before = os.environ["BEFORE"]
+          publish = before == "0" * 40
+          if not publish:
+              previous = subprocess.check_output(["git", "show", f"{before}:pyproject.toml"], text=True)
+              paths = subprocess.check_output(
+                  ["git", "diff", "--no-renames", "--name-only", "-z", before, "HEAD", "--", "mx8fs/"], text=True
+              ).split("\0")
+              publish = any(path and not path.endswith(".md") for path in paths) or (
+                  public_metadata(previous) != public_metadata(Path("pyproject.toml").read_text())
+              )
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"publish={str(publish).lower()}", file=output)
+          PYTHON
+
   build-and-deploy:
-    if: >-
-      github.event_name == 'push' ||
-      (github.actor == 'github-actions[bot]' && github.event.client_payload.sha == github.sha)
+    needs: changes
+    if: needs.changes.outputs.publish == 'true'
     runs-on: ubuntu-latest
 
     permissions:
