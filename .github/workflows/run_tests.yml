@@ -62,8 +62,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
-      group: copilot-review-pr-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
+      group: copilot-review-pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: false
     permissions:
       pull-requests: write
     steps:
@@ -73,8 +73,8 @@ jobs:
             const pr = context.payload.pull_request;
             const params = { ...context.repo, pull_number: pr.number };
             const { pulls } = github.rest;
-            // Fork and Dependabot workflows have read-only tokens.
-            let request = pr.head.repo.id === pr.base.repo.id && pr.user.login !== 'dependabot[bot]';
+            // Fork workflows have read-only tokens.
+            let request = pr.head.repo.id === pr.base.repo.id;
             for (;;) {
               const { data: current } = await pulls.get(params);
               if (current.head.sha !== pr.head.sha) return core.setFailed('PR head changed.');
@@ -106,6 +106,9 @@ jobs:
     needs: [build-and-deploy, copilot-review]
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: "Auto-approve and merge"
         uses: ahmadnassri/action-dependabot-auto-merge@45fc124d949b19b6b8bf6645b6c9d55f4f9ac61a # v2
