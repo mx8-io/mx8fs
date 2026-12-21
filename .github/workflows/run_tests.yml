@@ -73,6 +73,16 @@ jobs:
             const pr = context.payload.pull_request;
             const params = { ...context.repo, pull_number: pr.number };
             const { pulls } = github.rest;
+            // Copilot excludes lockfiles. Verify the complete change before exempting it.
+            if (pr.user.login === 'dependabot[bot]' && pr.head.repo.id === pr.base.repo.id) {
+              const { data: files } = await pulls.listFiles({ ...params, per_page: 2 });
+              const { data: current } = await pulls.get(params);
+              if (current.head.sha !== pr.head.sha) return core.setFailed('PR head changed.');
+              if (current.changed_files === 1 && files.length === 1 &&
+                  files[0].filename === 'poetry.lock' && files[0].status === 'modified') {
+                return core.info('Dependabot modified only poetry.lock at ' + pr.head.sha);
+              }
+            }
             // Fork workflows have read-only tokens.
             let request = pr.head.repo.id === pr.base.repo.id;
             for (;;) {
@@ -94,10 +104,11 @@ jobs:
                   await github.request('POST /repos/{owner}/{repo}/pulls/{pull_number}/copilot-code-review', {
                     ...params, headers: { 'X-GitHub-Api-Version': '2026-03-10' }
                   });
+                  request = false;
                 } catch (error) {
+                  // A pending review may be for an older head. Recheck after the poll interval.
                   if (error.status !== 409 || error.response?.data?.failure_reason !== 'REQUEST_CONFLICT') throw error;
                 }
-                request = false;
               }
               await new Promise(resolve => setTimeout(resolve, 30000));
             }
