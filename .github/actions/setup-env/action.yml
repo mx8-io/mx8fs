@@ -51,7 +51,13 @@ runs:
         cache: "pip"
 
     - name: Install Poetry
-      uses: abatilo/actions-poetry@v3
+      shell: bash
+      env:
+        PIPX_HOME: ${{ runner.temp }}/pipx
+        PIPX_BIN_DIR: ${{ runner.temp }}/pipx/bin
+      run: |
+        pipx install poetry==2.3.2
+        echo "$PIPX_BIN_DIR" >> "$GITHUB_PATH"
 
     - name: Install python dependencies
       shell: bash

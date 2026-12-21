@@ -2,6 +2,7 @@ name: Run Tests
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - main
 env:
@@ -18,8 +19,33 @@ jobs:
       contents: read
 
     steps:
+      - name: Check published Poetry requirements
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          for ref in "$BASE_SHA" "$HEAD_SHA"; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/pyproject.toml?ref=$ref" \
+              -H 'Accept: application/vnd.github.raw+json' > "$RUNNER_TEMP/$ref.toml"
+          done
+          python3 - <<'PYTHON'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          def requirements(ref):
+              path = Path(os.environ["RUNNER_TEMP"]) / (os.environ[ref] + ".toml")
+              poetry = tomllib.loads(path.read_text())["tool"]["poetry"]
+              return poetry["dependencies"], poetry.get("extras", {})
+
+          if requirements("BASE_SHA") != requirements("HEAD_SHA"):
+              raise SystemExit("Change published requirements in a separate reviewed PR.")
+          PYTHON
+
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
 
       - name: Setup Environment
         uses: ./.github/actions/setup-env
@@ -28,3 +54,75 @@ jobs:
 
       - name: Run tests
         run: poetry run pytest tests
+
+  copilot-review:
+    name: ${{ github.event.pull_request.draft && 'Copilot review (inactive)' || 'Copilot review' }}
+    needs: build-and-deploy
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: copilot-review-pr-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: false
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const params = { ...context.repo, pull_number: pr.number };
+            const { pulls } = github.rest;
+            // Copilot excludes lockfiles. Verify the complete change before exempting it.
+            if (pr.user.login === 'dependabot[bot]' && pr.head.repo.id === pr.base.repo.id) {
+              const { data: files } = await pulls.listFiles({ ...params, per_page: 2 });
+              const { data: current } = await pulls.get(params);
+              if (current.head.sha !== pr.head.sha) return core.setFailed('PR head changed.');
+              if (current.changed_files === 1 && files.length === 1 &&
+                  files[0].filename === 'poetry.lock' && files[0].status === 'modified') {
+                return core.info('Dependabot modified only poetry.lock at ' + pr.head.sha);
+              }
+            }
+            // Fork workflows have read-only tokens.
+            let request = pr.head.repo.id === pr.base.repo.id;
+            for (;;) {
+              const { data: current } = await pulls.get(params);
+              if (current.head.sha !== pr.head.sha) return core.setFailed('PR head changed.');
+              const reviews = await github.paginate(pulls.listReviews, { ...params, per_page: 100 });
+              const review = reviews.findLast(r => r.commit_id === pr.head.sha && r.submitted_at &&
+                r.user?.login === 'copilot-pull-request-reviewer[bot]');
+              if (review) {
+                const overview = /^(?:<!-- ccr-overview-v2 -->|## Pull request overview\b)/i;
+                if (review.state === 'APPROVED' ||
+                    (review.state === 'COMMENTED' && overview.test((review.body || "").trimStart()))) {
+                  return core.info(review.html_url);
+                }
+                return core.setFailed('Copilot did not complete a successful review of this head.');
+              }
+              if (request) {
+                try {
+                  await github.request('POST /repos/{owner}/{repo}/pulls/{pull_number}/copilot-code-review', {
+                    ...params, headers: { 'X-GitHub-Api-Version': '2026-03-10' }
+                  });
+                  request = false;
+                } catch (error) {
+                  // A pending review may be for an older head. Recheck after the poll interval.
+                  if (error.status !== 409 || error.response?.data?.failure_reason !== 'REQUEST_CONFLICT') throw error;
+                }
+              }
+              await new Promise(resolve => setTimeout(resolve, 30000));
+            }
+
+  auto-approve-and-merge:
+    needs: [build-and-deploy, copilot-review]
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: "Auto-approve and merge"
+        uses: ahmadnassri/action-dependabot-auto-merge@45fc124d949b19b6b8bf6645b6c9d55f4f9ac61a # v2
+        with:
+          target: minor
+          github-token: ${{ secrets.GITHUB_TOKEN }}
