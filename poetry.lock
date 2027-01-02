@@ -1962,6 +1962,18 @@ files = [
 ]
 
 [[package]]
+name = "snapshot-restore-py"
+version = "1.0.0"
+description = "Runtime Hooks for AWS Lambda SnapStart - Python"
+optional = false
+python-versions = ">=3.9"
+groups = ["main"]
+files = [
+    {file = "snapshot-restore-py-1.0.0.tar.gz", hash = "sha256:4d27f82fb6f09968f422501e9c3c2dea48a46cd19dc798eb7d6cbc57523c8004"},
+    {file = "snapshot_restore_py-1.0.0-py3-none-any.whl", hash = "sha256:38f99e696793790f54658e71c68c7a8a40cea877c81232b5052383b1301aceba"},
+]
+
+[[package]]
 name = "sqlalchemy"
 version = "2.1.10"
 description = "Database Abstraction Library"
@@ -2185,4 +2197,4 @@ json-storage = ["pydantic"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12"
-content-hash = "db80b5d94df10e8366241089f719a74b8ed30068169ca56d55ffb4946b7cb91b"
+content-hash = "1fa96ec1bd73e81670a1b2e561660f3f10bcab04703d308b140cd0e28a27321d"

@@ -33,13 +33,19 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from glob import glob
 from io import BytesIO, TextIOWrapper, UnsupportedOperation
-from typing import IO, Any, Literal, Self, cast
+from threading import Lock
+from typing import IO, TYPE_CHECKING, Any, Literal, Self, cast
 from uuid import uuid4
 
 import boto3
 from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
+from botocore.exceptions import ClientError
+from snapshot_restore_py import register_after_restore, register_before_snapshot
 from urllib3 import HTTPResponse
+
+if TYPE_CHECKING:
+    from mypy_boto3_s3 import S3Client
 
 boto_config = Config(
     max_pool_connections=int(os.getenv("BOTO_MAX_CONNECTIONS", 100)),
@@ -51,10 +57,51 @@ boto_config = Config(
     },
 )
 
-s3_client = boto3.client(
-    service_name="s3",
-    config=boto_config,
-)
+_s3_lock = Lock()
+_s3_client: "S3Client | None" = None
+
+
+def _get_s3_client() -> "S3Client":
+    global _s3_client
+    with _s3_lock:
+        if _s3_client is None:
+            _s3_client = boto3.client(service_name="s3", config=boto_config)
+        return _s3_client
+
+
+@register_before_snapshot
+def _close_s3_client() -> None:
+    """Discard any pool created by initialization before Lambda snapshots the runtime."""
+    global _s3_client
+    with _s3_lock:
+        if _s3_client is not None:
+            _s3_client.close()
+            _s3_client = None
+
+
+@register_after_restore
+def _restore_s3_client() -> None:
+    """Another before-snapshot hook may have reopened S3 after our cleanup."""
+    _close_s3_client()
+    _get_s3_client()
+
+
+class _S3ClientProxy:
+    """Keep imported client references current across SnapStart restores."""
+
+    __slots__ = ()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(_get_s3_client(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(_get_s3_client(), name, value)
+
+    def __delattr__(self, name: str) -> None:
+        delattr(_get_s3_client(), name)
+
+
+s3_client = cast("S3Client", _S3ClientProxy())
 
 S3_PREFIX = "s3://"
 _HTTPS_PREFIX = "https://"
@@ -254,7 +301,7 @@ def file_exists(file: str) -> bool:
     """Preserve the legacy boolean existence API over the physical handler."""
     try:
         return BinaryFileHandler.exists(file)
-    except (s3_client.exceptions.ClientError, OSError, VersioningNotSupportedError):
+    except (ClientError, OSError, VersioningNotSupportedError):
         return False
 
 
